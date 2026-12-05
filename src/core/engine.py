@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import shutil
 from datetime import datetime
@@ -26,6 +27,42 @@ QUANT_CONFIG_NAME = {
 # 当 quantization_tool == "modeloptimizer" 时，实际量化仍由 msmodelslim 或 llmcompressor 完成
 # 用户应设置 quantization_tool 为 msmodelslim/llmcompressor，
 # 并通过 aqt_sensitivity_method: "aumann_shapley" 启用 MO 敏感度分析
+
+# Trial 编号在工作区里的三种落盘形式
+_RUN_DIR_RE = re.compile(r"^run(\d{3})$")
+_TRIAL_DIR_RE = re.compile(r"^trial(\d{3})$")
+_BEST_DIR_RE = re.compile(r"^trial_(\d{3})_")
+
+
+def _scan_trial_numbers(aqt_results_root, aisbench_results_dir, best_weights_dir):
+    """返回工作区里出现过的全部 Trial 编号（升序）。只看目录名，不读文件内容。"""
+    found = set()
+    for path, pattern in (
+        (aqt_results_root, _RUN_DIR_RE),
+        (aisbench_results_dir, _TRIAL_DIR_RE),
+        (best_weights_dir, _BEST_DIR_RE),
+    ):
+        if not os.path.isdir(path):
+            continue
+        for name in os.listdir(path):
+            m = pattern.match(name)
+            if m and os.path.isdir(os.path.join(path, name)):
+                found.add(int(m.group(1)))
+    return sorted(found)
+
+
+def _trial_has_result(trial, aisbench_results_dir, best_weights_dir, datasets):
+    """某一轮是否已经有评测结果：归档到了 best_weights，或者任一数据集的 summary.json 已写出。"""
+    prefix = f"trial_{trial:03d}_"
+    if os.path.isdir(best_weights_dir) and any(
+        n.startswith(prefix) for n in os.listdir(best_weights_dir)
+    ):
+        return True
+    result_dir = os.path.join(aisbench_results_dir, f"trial{trial:03d}")
+    return any(
+        os.path.exists(os.path.join(result_dir, dataset, "summary.json"))
+        for dataset in datasets
+    )
 
 
 class EquiQuantEngine:
@@ -131,6 +168,44 @@ class EquiQuantEngine:
     # ------------------------------------------------------------------ #
     # Internal helpers
     # ------------------------------------------------------------------ #
+    def _resolve_start_trial(self):
+        """2026-12-06：Trial 编号跨启动连续。
+
+        以前每次启动都从第 1 轮重新编号。寻优中断后重新启动时，新一轮的日志、评测结果会覆盖上一次
+        启动的同名文件（aisbench_logs/*_trialNNN.log、aisbench_results/trialNNN），看日志时也分不清
+        实际做过几轮。现在启动时扫描工作区里已有的 Trial 编号，返回"上一轮的编号"，循环里照常加 1：
+          - 工作区里没有记录：返回 0，从第 1 轮开始；
+          - 编号最大的那一轮已经有评测结果或已归档：返回它，从下一轮开始；
+          - 编号最大的那一轮只有量化方案、没有任何评测结果：说明它被中断了，返回"它减 1"，
+            本次启动的第 1 轮沿用这个编号。前提是重新启动后第 1 轮用的是同一份配置
+            （现成的 aqt_results/layer_configs.json）。
+        """
+        aisbench_results_dir = os.path.join(
+            self.workspace["base_dir"], self.workspace["current_run_dir"], "aisbench_results"
+        )
+        best_weights_dir = os.path.join(
+            self.workspace["base_dir"], self.workspace["best_weights_dir"]
+        )
+        trials = _scan_trial_numbers(
+            self.aqt_tool.results_root, aisbench_results_dir, best_weights_dir
+        )
+        last = trials[-1] if trials else 0
+        if last == 0:
+            logger.info("Trial numbering: no previous trial in the workspace, starting from Trial 1.")
+            return 0
+        datasets = list(self.evaluation_config.get("datasets", {}).keys())
+        if _trial_has_result(last, aisbench_results_dir, best_weights_dir, datasets):
+            logger.info(
+                f"Trial numbering: {len(trials)} previous trial(s) found in the workspace "
+                f"(latest: Trial {last}, already evaluated); continuing with Trial {last + 1}."
+            )
+            return last
+        logger.info(
+            f"Trial numbering: latest Trial {last} in the workspace has no evaluation result "
+            f"(interrupted); the first trial of this launch keeps the number Trial {last}."
+        )
+        return last - 1
+
     def _init_aqt(self):
         self.aqt_tool = AutomaticQuantizationTool(
             aqt_config=self.aqt_config,
@@ -239,6 +314,8 @@ class EquiQuantEngine:
 
         # 上一轮的量化输入，用于收敛检测（见 _read_quant_plan）
         prev_quant_plan = None
+        # 2026-12-06: Trial 编号跨启动连续（见 _resolve_start_trial）
+        self.run_id = self._resolve_start_trial()
         while True:
             self.run_id += 1
             logger.info(f"\n{'=' * 20} Trial {self.run_id} (Adaptive Search) {'=' * 20}")

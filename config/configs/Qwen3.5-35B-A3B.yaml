@@ -119,8 +119,10 @@ vllm_env_vars:
   # 2026-12-01: 节点 177.31.28.1(rack08os8) 启动前实测空闲卡 2/3/4（卡 0 有他人 vLLM），保持 "2,3"。
   # 2026-12-02: 节点 01:47 重启后 2/3 空闲、卡 6 起了其他用户的 vLLM，量化 / vLLM 仍用 "2,3"（09:18 一度改为 "6,7"）。
   # 2026-12-02 中午: 卡 0-3 被他人 TP4 评测、卡 6/7 被他人 vLLM TP2 占用，量化 / vLLM 改用空闲的卡 4/5（原值: "2,3"）。
+  # ASCEND_RT_VISIBLE_DEVICES为可见卡有哪些，实际评测使用几张卡，需
+  # 要看tensor-parallel-size的值(并非卡越多越快，需考虑卡间通信消耗)
   # npu id
-  ASCEND_RT_VISIBLE_DEVICES: "4,5,6,7"
+  ASCEND_RT_VISIBLE_DEVICES: "4,5"
   OMP_PROC_BIND: false
   ATB_LLM_HCCL_ENABLE: 1
   ATB_LLM_COMM_BACKEND: "lccl"
@@ -170,7 +172,7 @@ aqt_omp_num_threads: 32
 # 2026-12-02: 与 vLLM / 量化用同一对卡，仍为 "2,3"（09:18 一度改为 "6,7"，卡 6 已被其他用户占用）。
 # 2026-12-02 中午: 与 vLLM / 量化同一对卡，改用空闲的卡 4/5（原值: "2,3"；卡 0-3、6/7 均被其他用户占用）。
 # npu id
-aqt_ascend_visible_devices: "4,5,6,7"
+aqt_ascend_visible_devices: "4,5"
 # 校准集
 aqt_quant_data_path: "/opt/wyy/datasets/qwen3_cot_vlm_text/index_dual_field.jsonl"     # 必填：校准集路径；双字段(text+inputs_pretokenized)，MO 与 msmodelslim 两条链路共用
 aqt_quant_samples_num: 32
@@ -215,8 +217,6 @@ aqt_mo_batch_size: 1
 # 设备 (npu 或 cpu)
 aqt_mo_device: "npu"
 # 可见设备 (默认与 aqt_ascend_visible_devices 相同)
-# 多卡模式：57GB 模型单卡 OOM，必须双卡。多卡 backward 的 EE1017 通过
-# ASCEND_LAUNCH_BLOCKING=1（代码中自动设置）强制同步执行解决。
 # npu id
 aqt_mo_visible_devices: "4"
 
@@ -242,7 +242,7 @@ quantization_tool: "msmodelslim"
 # 2026-12-02: 节点 01:47 重启后 2/3 空闲，当时仍为 "2,3"（09:18 一度改为 "6,7"）
 # 2026-12-02 中午: 卡 0-3 / 6/7 被其他用户占用，改用空闲的卡 4/5（原值: "2,3"）
 # npu id
-quantization_visible_devices: "4,5,6,7"
+quantization_visible_devices: "4,5"
 quantization_model_type: "Qwen3.5-35B-A3B"
 quantization_device: "npu"
 quantization_trust_remote_code: true

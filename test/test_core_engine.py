@@ -729,3 +729,111 @@ class TestWarmupRetry:
         engine.run()
 
         assert engine.last_results == PASSING_RESULTS
+
+
+def write_trial_result(tmp_path, trial, dataset="ceval"):
+    """模拟某一轮已经评完某个数据集：写出 summary.json（与 AisBencher 的落盘位置一致）。"""
+    result_dir = os.path.join(str(tmp_path), "current_run", "aisbench_results", f"trial{trial:03d}", dataset)
+    os.makedirs(result_dir, exist_ok=True)
+    with open(os.path.join(result_dir, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump({"accuracy": 70.0}, f)
+
+
+def make_run_dir(tmp_path, run):
+    """模拟某一轮已经生成过量化方案（aqt_tool.run() 的输出目录）。"""
+    os.makedirs(os.path.join(str(tmp_path), "aqt_results", f"run{run:03d}"), exist_ok=True)
+
+
+class TestTrialNumbering:
+    """2026-12-06：Trial 编号跨启动连续。中断后重新启动时，不再从第 1 轮重新编号。"""
+
+    def test_scan_only_counts_trial_directories(self, tmp_path, harness):
+        engine = build_engine(tmp_path)
+        make_run_dir(tmp_path, 2)
+        make_run_dir(tmp_path, 7)
+        write_trial_result(tmp_path, 3)
+        write_trial_result(tmp_path, 5)
+        os.makedirs(os.path.join(str(tmp_path), "best_weights", "trial_004_20261206_093210"))
+        # 同目录下与 Trial 无关的条目不应被计入
+        os.makedirs(os.path.join(str(tmp_path), "aqt_results", "minmax"), exist_ok=True)
+        with open(os.path.join(str(tmp_path), "aqt_results", "run001.log"), "w", encoding="utf-8") as f:
+            f.write("")
+        os.makedirs(os.path.join(str(tmp_path), "current_run", "aisbench_results", "trial_abc"), exist_ok=True)
+
+        assert engine_module._scan_trial_numbers(
+            os.path.join(str(tmp_path), "aqt_results"),
+            os.path.join(str(tmp_path), "current_run", "aisbench_results"),
+            os.path.join(str(tmp_path), "best_weights"),
+        ) == [2, 3, 4, 5, 7]
+
+    def test_fresh_workspace_starts_from_trial_1(self, tmp_path, harness, eq_log):
+        harness.bench_results = [PASSING_RESULTS]
+        engine = build_engine(tmp_path)
+        stub_upgrades(engine, harness)
+
+        engine.run()
+
+        assert engine.run_id == 1
+        assert any("starting from Trial 1" in r.getMessage() for r in eq_log.records)
+
+    def test_interrupted_trial_keeps_its_number(self, tmp_path, harness, eq_log):
+        # 上一次启动：第 1、2 轮已评测，第 3 轮只生成了量化方案就中断了（没有评测结果）
+        harness.bench_results = [PASSING_RESULTS]
+        engine = build_engine(tmp_path)
+        stub_upgrades(engine, harness)
+        for run in (1, 2, 3):
+            make_run_dir(tmp_path, run)
+        write_trial_result(tmp_path, 1)
+        write_trial_result(tmp_path, 2)
+
+        engine.run()
+
+        assert engine.run_id == 3                     # 沿用被中断那一轮的编号
+        assert harness.bencher_kwargs[0]["run_id"] == 3
+        assert f"run{3:03d}" in harness.aqt_commands[0]
+        [archive_name] = archive_dirs(engine)
+        assert archive_name.startswith("trial_003_")
+        with open(os.path.join(str(tmp_path), "best_weights", archive_name, "metrics.json"), encoding="utf-8") as f:
+            assert json.load(f)["run_id"] == 3
+        assert any("keeps the number Trial 3" in r.getMessage() for r in eq_log.records)
+
+    def test_finished_trials_continue_with_the_next_number(self, tmp_path, harness, eq_log):
+        # 上一次启动：第 1 轮已归档，第 2 轮评完但没有达标（按提前停止处理，只有第一个数据集的结果）
+        harness.bench_results = [PASSING_RESULTS]
+        engine = build_engine(tmp_path)
+        stub_upgrades(engine, harness)
+        make_run_dir(tmp_path, 1)
+        make_run_dir(tmp_path, 2)
+        os.makedirs(os.path.join(str(tmp_path), "best_weights", "trial_001_20261205_120000"))
+        write_trial_result(tmp_path, 2)
+
+        engine.run()
+
+        assert engine.run_id == 3
+        assert harness.bencher_kwargs[0]["run_id"] == 3
+        assert any("continuing with Trial 3" in r.getMessage() for r in eq_log.records)
+
+    def test_archived_latest_trial_counts_as_finished(self, tmp_path, harness):
+        # current_run 和 aqt_results 被清空，只剩 best_weights 里的归档
+        harness.bench_results = [PASSING_RESULTS]
+        engine = build_engine(tmp_path)
+        stub_upgrades(engine, harness)
+        os.makedirs(os.path.join(str(tmp_path), "best_weights", "trial_004_20261206_093210"))
+
+        engine.run()
+
+        assert engine.run_id == 5
+        assert len(archive_dirs(engine)) == 2           # 旧的 trial_004_* 不受影响
+
+    def test_trial_interrupted_after_a_result_gets_the_next_number(self, tmp_path, harness):
+        # 第 3 轮已经评出一个数据集后才中断：引擎无法区分"提前停止"和"中途中断"，按已完成处理
+        harness.bench_results = [PASSING_RESULTS]
+        engine = build_engine(tmp_path)
+        stub_upgrades(engine, harness)
+        for run in (1, 2, 3):
+            make_run_dir(tmp_path, run)
+        write_trial_result(tmp_path, 3)
+
+        engine.run()
+
+        assert engine.run_id == 4
