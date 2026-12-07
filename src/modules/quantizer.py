@@ -489,12 +489,9 @@ class ModelslimQuantizer(BaseQuantizer):
             )
             full_cmd = env_prefix + cmd
 
-            # todo 添加sleep，验证MO敏感度进程是否在NPU卡上有残留进程等
-            logger.info(f">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>wy debug sleep 1min...")
-            import time
-            time.sleep(60)
-            logger.info(f">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>wy debug sleep end. Begin to "
-                        f"quantize...")
+            import time as _time_quant
+            logger.info("MO Sensitivity analysis done. Waiting 60s for NPU HBM release before msmodelslim startup...")
+            _time_quant.sleep(60)
             logger.info(f">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>full_cmd: {full_cmd}")
 
             success, stdout, stderr = ShellRunner.run_cmd(full_cmd, timeout=36000, log_path=self.quant_log_path)
