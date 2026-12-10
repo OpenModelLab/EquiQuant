@@ -189,12 +189,16 @@ aqt_mo_method: "aumann_shapley"
 # 留空则使用 aqt_mo_search_space 手动指定
 aqt_mo_npu_type: "A5"
 # 搜索空间: 逗号分隔的量化格式列表
-# 可选: int8, int8_per_token, int4_int8_per_token, mxfp8, mxfp4
+# 可选: int8, int8_per_token, int4_int8_per_token, mxfp8, mxfp4, w4a8_mxfp4_mxfp8, w4a8_mxfp4_fp8
 #   - int4_int8_per_token: 权重 INT4 (minmax) + 激活 INT8 per-token (W4A8, 与 EQ 的 w4a8_dynamic 对齐)
 #   - mxfp4: 权重+激活 MXFP4 (仅 A5/A6/950 系列, EQ 档名 w4a4_mxfp4)
+#   - w4a8_mxfp4_mxfp8: 权重 MXFP4 + 激活 MXFP8 (仅 A5/A6, EQ 档名 w4a8_mxfp4;
+#     与 w4a4_mxfp4 同为 effective-bits 4.0 的 "同成本、激活精度升级" 中间档)
+#   - w4a8_mxfp4_fp8: 权重 MXFP4 + 激活 FP8 E4M3 per-tensor 静态 (仅 A5/A6, EQ 档名
+#     w4a8_mxfp4_fp8, 上游原生 preset)。
 # 留空则按 npu_type 自动选择:
 #   A2/A3 (910B/910C): int8,int8_per_token,int4_int8_per_token
-#   A5/A6 (950 系列):  mxfp4,mxfp8 (仅 MXFP 类型量化)
+#   A5/A6 (950 系列):  w4a8_mxfp4_mxfp8,mxfp4,mxfp8 (仅 MXFP 类型量化)
 # aqt_mo_search_space: "int8,int8_per_token,int4_int8_per_token"
 # 有效比特约束 (ILP/LP 求解的位宽预算)
 # 2026-11-27: 夜间接手期间因 EQ 自身的两个 bug 重启过 main.py（见 _patches/night_run_report_20261127.md）。
@@ -340,6 +344,22 @@ quantization_template_config:
           symmetric: true
           method: "minmax"
 
+      # A5/A6 (950 系列) W4A8 MX 中间档：权重 MXFP4 + 激活 MXFP8
+      # 对齐 MO 的 W4A8_MXFP4_MXFP8_CFG / EQ 档名 w4a8_mxfp4。
+      # msmodelslim W4A8MXDynamicPerBlockFakeQuantLinear 注册键
+      # (mxfp8_per_block, mxfp4_per_block)
+      w4a8_mxfp4:
+        act:
+          scope: "per_block"
+          dtype: "mxfp8"
+          symmetric: true
+          method: "minmax"
+        weight:
+          scope: "per_block"
+          dtype: "mxfp4"
+          symmetric: true
+          method: "minmax"
+
     process:
       # TODO： 选择性开启 quarot
       # - type: "quarot"
@@ -361,6 +381,8 @@ quantization_template_config:
             qconfig_ref: "w8a8_mxfp8"
           - type: "linear_quant"
             qconfig_ref: "w4a4_mxfp4"
+          - type: "linear_quant"
+            qconfig_ref: "w4a8_mxfp4"
 
     save:
       - type: "ascendv1_saver"

@@ -1709,6 +1709,9 @@ W4A8_AWQ_BETA_CFG: dict[str, Any] = _load_quantize_config_dict(
 MXFP8_DEFAULT_CFG: dict[str, Any] = _load_quantize_config_dict("configs/ptq/presets/model/mxfp8")
 MXFP6_DEFAULT_CFG: dict[str, Any] = _load_quantize_config_dict("configs/ptq/presets/model/mxfp6")
 MXFP4_DEFAULT_CFG: dict[str, Any] = _load_quantize_config_dict("configs/ptq/presets/model/mxfp4")
+W4A8_MXFP4_MXFP8_CFG: dict[str, Any] = _load_quantize_config_dict(
+    "configs/ptq/presets/model/w4a8_mxfp4_mxfp8"
+)
 W4A8_MXFP4_FP8_CFG: dict[str, Any] = _load_quantize_config_dict(
     "configs/ptq/presets/model/w4a8_mxfp4_fp8"
 )
@@ -1813,6 +1816,7 @@ choices: set[str] = {
     "NVFP4_SVDQUANT_DEFAULT_CFG",
     "W4A8_AWQ_BETA_CFG",
     "W4A8_MXFP4_FP8_CFG",
+    "W4A8_MXFP4_MXFP8_CFG",
     "NVFP4_MLP_WEIGHT_ONLY_CFG",
     "MXFP4_MLP_WEIGHT_ONLY_CFG",
     "NVFP4_MLP_ONLY_CFG",

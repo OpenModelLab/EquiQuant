@@ -377,6 +377,17 @@ class ModelslimQuantizer(BaseQuantizer):
         w8a8_mxfp8_cfg = hybrid_quant_schema.get("w8a8_mxfp8", {"include": [], "exclude": []})
         # A5/A6 (950 系列): 权重+激活 MXFP4
         w4a4_mxfp4_cfg = hybrid_quant_schema.get("w4a4_mxfp4", {"include": [], "exclude": []})
+        # A5/A6 (950 系列): W4A8 MX 中间档 (权重 MXFP4 + 激活 MXFP8)
+        # 对应 msmodelslim W4A8_MXFP (ir/w4a8_mx_dynamic 的 (mxfp8, mxfp4) dispatch 键)。
+        w4a8_mxfp4_cfg = hybrid_quant_schema.get("w4a8_mxfp4", {"include": [], "exclude": []})
+        # W4A8 (权重 MXFP4 + 激活 FP8 per-tensor): msmodelslim 无该组合的
+        # (fp8, mxfp4) dispatch 键，落地时并入 w4a8_mxfp4 (同为 4-bit 权重 + 8-bit 浮点激活)。
+        w4a8_mxfp4_fp8_cfg = hybrid_quant_schema.get("w4a8_mxfp4_fp8", {"include": [], "exclude": []})
+        # fp8 激活档并入 mxfp8 激活档
+        w4a8_mxfp4_cfg = {
+            "include": list(w4a8_mxfp4_cfg["include"]) + list(w4a8_mxfp4_fp8_cfg["include"]),
+            "exclude": [p for p in w4a8_mxfp4_cfg["exclude"] if p not in w4a8_mxfp4_fp8_cfg["include"]],
+        }
 
         # todo vllm ascend 0.30.0 w4a8只有MoE expert的动态量化，非专家模型，无法跑w4a8量化格式。(0.32.0版本中才加回来且实现变了)
         # 推理能力中，default量化，只有w8a8 int8 default + linear
@@ -420,8 +431,15 @@ class ModelslimQuantizer(BaseQuantizer):
                     elif qc["weight"]["dtype"] == "mxfp8":
                         config.update(w8a8_mxfp8_cfg)
                     elif qc["weight"]["dtype"] == "mxfp4":
-                        # A5/A6 MXFP4（仅 950 系列）：dtype mxfp4 唯一对应 w4a4_mxfp4 档
-                        config.update(w4a4_mxfp4_cfg)
+                        # A5/A6 MXFP4 权重按激活 dtype 分流：
+                        # - 激活 mxfp4 → w4a4_mxfp4 (W4A4)
+                        # - 激活 mxfp8 (或模板未声明 act) → w4a8_mxfp4 (W4A8 MX, W4A8_MXFP)
+                        act_dtype = qc.get("act", {}).get("dtype")
+                        if act_dtype == "mxfp4":
+                            config.update(w4a4_mxfp4_cfg)
+                        else:
+                            # 激活 mxfp8 (含被并入的 fp8 档): W4A8 MX 中间档
+                            config.update(w4a8_mxfp4_cfg)
 
         with open(self.output_config_path, "w") as f:
             yaml.dump(base, f, default_flow_style=False, sort_keys=False)

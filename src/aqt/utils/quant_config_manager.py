@@ -59,11 +59,21 @@ class QuantLayerConfigManager:
         if name in self.layer_configs:
             state = self.layer_configs[name]
             w_bits = state["weight_bits"]
+            act_scope = state["act_scope"]
+            # MO 产物 (mo_layer_configs.json) 的 W4A8 MX 中间档: weight_bits=4 + act_scope=mxfp8/fp8
+            # (对应 MO 的 W4A8_MXFP4_MXFP8_CFG / W4A8_MXFP4_FP8_CFG)。act_bits 按档位补齐:
+            # mxfp4→4, 其余 4-bit 档→8。
+            if w_bits == 4:
+                act_bits = 4 if act_scope == "mxfp4" else 8
+            elif w_bits == 8:
+                act_bits = 8
+            else:
+                act_bits = 16
             return QuantLayerConfig(
                 weight_bits=w_bits,
-                act_bits=8 if w_bits in (4, 8) else 16,
+                act_bits=act_bits,
                 group_size=0,
-                act_scope=state["act_scope"]
+                act_scope=act_scope
             )
 
         # 3. Flexible Initial Config Rules (Regex based)
@@ -83,6 +93,12 @@ class QuantLayerConfigManager:
                 elif cfg_name == "w4a4_mxfp4":
                     # A5/A6: 权重+激活 MXFP4 (仅 950 系列)
                     return QuantLayerConfig(weight_bits=4, act_bits=4, group_size=0, act_scope="mxfp4")
+                elif cfg_name == "w4a8_mxfp4":
+                    # A5/A6: 权重 MXFP4 + 激活 MXFP8 (W4A8 MX 中间档, msmodelslim W4A8_MXFP)
+                    return QuantLayerConfig(weight_bits=4, act_bits=8, group_size=0, act_scope="mxfp8")
+                elif cfg_name == "w4a8_mxfp4_fp8":
+                    # A5/A6: 权重 MXFP4 + 激活 FP8 E4M3 per-tensor (MO 的 W4A8_MXFP4_FP8_CFG)
+                    return QuantLayerConfig(weight_bits=4, act_bits=8, group_size=0, act_scope="fp8")
                 elif cfg_name == "float":
                     return QuantLayerConfig(weight_bits=16, act_bits=16, group_size=0, act_scope="per_token")
 
@@ -114,12 +130,48 @@ class QuantLayerConfigManager:
             elif layer_cfg.weight_bits == 4:
                 if layer_cfg.act_scope == "mxfp4":
                     layers_quant_mapping[layer_name] = "w4a4_mxfp4"
+                elif layer_cfg.act_scope == "mxfp8":
+                    # W4A8 MX 中间档: 权重 MXFP4 + 激活 MXFP8 (msmodelslim W4A8_MXFP)
+                    layers_quant_mapping[layer_name] = "w4a8_mxfp4"
+                elif layer_cfg.act_scope == "fp8":
+                    # W4A8: 权重 MXFP4 + 激活 FP8 E4M3 per-tensor
+                    layers_quant_mapping[layer_name] = "w4a8_mxfp4_fp8"
                 else:
                     layers_quant_mapping[layer_name] = "w4a8_dynamic"
             else:
                 raise NotImplementedError
 
+        # MoE 一致性约束：vLLM-Ascend 的 shared expert 执行路径
+        # (AscendSharedExperts._select_mlp_path) 按 routed experts 的 quant_type 整层
+        # 选择执行路径，并把 tuple 输入传给 shared expert 的 down_proj；若同一 MoE 层
+        # 内 shared expert 与 routed experts 档位不同（如 shared=W4A4、routed=W4A8），
+        # down_proj 挂的是与 routed 不同的 scheme（W4A4 的 apply 不接受 tuple）→ 起服
+        # 崩溃 "'tuple' object has no attribute 'shape'"。因此落地时强制
+        # mlp.shared_expert.* 与同层 mlp.experts 档位对齐（以 routed experts 为准，
+        # MO 分析给 shared expert 的独立选档仅作参考）。
+        _align_shared_expert_with_routed(layers_quant_mapping)
+
         return layers_quant_mapping
+
+
+def _align_shared_expert_with_routed(layers_quant_mapping: Dict[str, str]) -> None:
+    """将每层 mlp.shared_expert.* 的档位对齐到同层 mlp.experts 的档位。"""
+    import re as _re
+    routed_by_layer = {}
+    for name, fmt in layers_quant_mapping.items():
+        m = _re.match(r"(.*layers\.\d+)\.mlp\.experts", name)
+        if m:
+            routed_by_layer.setdefault(m.group(1), fmt)
+    for name, fmt in list(layers_quant_mapping.items()):
+        m = _re.match(r"(.*layers\.\d+)\.mlp\.shared_expert", name)
+        if m:
+            routed_fmt = routed_by_layer.get(m.group(1))
+            if routed_fmt and routed_fmt != fmt:
+                logger.info(
+                    f"MoE consistency: align {name} {fmt} -> {routed_fmt} "
+                    "(shared expert follows routed experts' format)"
+                )
+                layers_quant_mapping[name] = routed_fmt
 
 
 def _get_re_format(layer_names: List[str]) -> List[str]:

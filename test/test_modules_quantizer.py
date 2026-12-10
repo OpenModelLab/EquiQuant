@@ -241,21 +241,26 @@ class TestSchemaFilling:
         template = {"v1": {
             "qconfigs": {
                 "mx8": {"weight": {"dtype": "mxfp8"}},
-                "mx4": {"weight": {"dtype": "mxfp4"}},
+                # mxfp4 权重按激活 dtype 分流：显式 act mxfp4 → w4a4_mxfp4；
+                # 无 act 声明 → 默认 W4A8 MX 中间档 (w4a8_mxfp4)
+                "mx4": {"weight": {"dtype": "mxfp4"}, "act": {"dtype": "mxfp4"}},
+                "mx4w4a8": {"weight": {"dtype": "mxfp4"}, "act": {"dtype": "mxfp8"}},
             },
             "process": [{"type": "group", "configs": [
                 {"type": "linear_quant", "qconfig_ref": "mx8"},
                 {"type": "linear_quant", "qconfig_ref": "mx4"},
+                {"type": "linear_quant", "qconfig_ref": "mx4w4a8"},
             ]}],
         }}
         schema = {
             "w8a8_mxfp8": {"include": ["*mx8*"], "exclude": []},
             "w4a4_mxfp4": {"include": ["*mx4*"], "exclude": []},
+            "w4a8_mxfp4": {"include": ["*mx4w4a8*"], "exclude": []},
         }
         quantizer = make_modelslim(tmp_path, template=template, schema=schema)
         configs = [c for p in load_output(quantizer)["spec"]["process"] for c in p["configs"]]
 
-        assert [c["include"] for c in configs] == [["*mx8*"], ["*mx4*"]]
+        assert [c["include"] for c in configs] == [["*mx8*"], ["*mx4*"], ["*mx4w4a8*"]]
 
     def test_all_expert_w4a8_layers_are_kept(self, tmp_path, eq_log):
         schema = {"w4a8_dynamic": {"include": ["*model.layers.0.mlp.experts.up_proj*"], "exclude": []}}

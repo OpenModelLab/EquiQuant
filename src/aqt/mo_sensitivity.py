@@ -28,7 +28,9 @@ from ..utils.logger import logger
 # - INT4_AWQ_CFG: 权重 INT4 AWQ + 激活 per-token INT8 → w4a8_dynamic
 # - MXFP8_DEFAULT_CFG: 权重+激活 MXFP8 (动态块量化) → w8a8_mxfp8
 # - MXFP4_DEFAULT_CFG: 权重+激活 MXFP4 (动态块量化) → w4a4_mxfp4 (仅 A5/A6)
-# EquiQuant 支持的方案: float, w4a8_dynamic, w8a8_default, w8a8_dynamic, w8a8_mxfp8, w4a4_mxfp4
+# - W4A8_MXFP4_MXFP8_CFG: 权重 MXFP4 + 激活 MXFP8 → w4a8_mxfp4 (仅 A5/A6 中间档)
+# - W4A8_MXFP4_FP8_CFG: 权重 MXFP4 + 激活 FP8 E4M3 per-tensor → w4a8_mxfp4_fp8 (仅 A5/A6)
+# EquiQuant 支持的方案: float, w4a8_dynamic, w8a8_default, w8a8_dynamic, w8a8_mxfp8, w4a4_mxfp4, w4a8_mxfp4, w4a8_mxfp4_fp8
 MO_FORMAT_TO_EQUANT: Dict[str, str] = {
     # 8-bit 静态 (per-tensor 激活) → w8a8_default
     "INT8_DEFAULT_CFG": "w8a8_default",
@@ -40,6 +42,11 @@ MO_FORMAT_TO_EQUANT: Dict[str, str] = {
     "MXFP8_DEFAULT_CFG": "w8a8_mxfp8",
     # 4-bit MX (权重+激活 MXFP4) → w4a4_mxfp4 (仅 A5/A6/950 系列)
     "MXFP4_DEFAULT_CFG": "w4a4_mxfp4",
+    # W4A8 MX (权重 MXFP4 + 激活 MXFP8) → w4a8_mxfp4 (仅 A5/A6/950 系列)
+    "W4A8_MXFP4_MXFP8_CFG": "w4a8_mxfp4",
+    # W4A8 (权重 MXFP4 + 激活 FP8 E4M3 per-tensor 静态) → w4a8_mxfp4_fp8
+    # (仅 A5/A6/950 系列; 上游 preset w4a8_mxfp4_fp8.yaml)。
+    "W4A8_MXFP4_FP8_CFG": "w4a8_mxfp4_fp8",
     # 未量化
     "NONE": "float",
 }
@@ -181,6 +188,16 @@ def _compute_mock_score4_score8(
         # 该层选了 4-bit MXFP4 (仅 A5/A6)，说明 4-bit MX 损伤可接受
         score8 = base_score * 1.5
         score4 = base_score
+    elif equant_format == "w4a8_mxfp4":
+        # 该层选了 W4A8 MX 中间档 (仅 A5/A6)：权重同为 4-bit (成本与 w4a4 相同)，
+        # 激活升级为 8-bit 浮点，说明 4-bit 激活损伤大于权重损伤
+        score8 = base_score * 1.2
+        score4 = base_score
+    elif equant_format == "w4a8_mxfp4_fp8":
+        # 该层选了 W4A8 MXFP4+FP8 (仅 A5/A6)：语义与 w4a8_mxfp4 相同
+        # (权重 4-bit 可接受, 激活 8-bit 浮点)
+        score8 = base_score * 1.2
+        score4 = base_score
     else:
         score8 = base_score
         score4 = base_score * 2.0
@@ -298,9 +315,15 @@ def run_mo_sensitivity_analysis(
     # - int8_per_token:  INT8_PER_TOKEN_CFG → w8a8_dynamic (动态, per-token 激活)
     # - int4_int8_per_token: INT4_INT8_PER_TOKEN_CFG → w4a8_dynamic (真正对齐: 权重 INT4 + 激活 INT8 per-token)
     # - mxfp8:           MXFP8_DEFAULT_CFG  → w8a8_mxfp8 (MX 格式 8-bit 浮点)
+    # - w4a8_mxfp4_mxfp8: W4A8_MXFP4_MXFP8_CFG → w4a8_mxfp4 (A5/A6 中间档: 权重 MXFP4 + 激活 MXFP8)
+    # - w4a8_mxfp4_fp8:   W4A8_MXFP4_FP8_CFG → w4a8_mxfp4_fp8 (A5/A6: 权重 MXFP4 + 激活 FP8 E4M3
+    #   per-tensor 静态, 上游 preset; 激活 FP8 伪量化走 fake_tensor_quant 的 fp8 cast 路径,
+    #   已于 2026-12-08 四档空间实测通过 (校准/评分/量化/起服/评测全链路, ILP 选中 75 层))
     # 注意: INT8_PER_TOKEN_CFG / INT4_INT8_PER_TOKEN_CFG 为补充的 preset 常量,
     #       在 nvidia-modelopt 0.48.0 中通过新增 YAML preset + config.py 常量注册提供,
     #       保证 auto_quantize 的 recipe 字符串名为标准格式名, 与 MO_FORMAT_TO_EQUANT 映射对齐。
+    #       W4A8_MXFP4_MXFP8_CFG 同理, 为自建 preset (modelopt_recipes/.../w4a8_mxfp4_mxfp8.yaml)。
+    #       W4A8_MXFP4_FP8_CFG 为上游原生 preset (w4a8_mxfp4_fp8.yaml), 常量已预注册。
     QUANT_CFG = {
         "int8": mtq.INT8_DEFAULT_CFG,
         "int8_per_token": mtq.INT8_PER_TOKEN_CFG,
@@ -308,6 +331,10 @@ def run_mo_sensitivity_analysis(
         "mxfp8": mtq.MXFP8_DEFAULT_CFG,
         # A5/A6 (950 系列) MXFP 原生格式
         "mxfp4": mtq.MXFP4_DEFAULT_CFG,
+        # A5/A6 (950 系列) W4A8 MX 中间档 (权重 MXFP4 + 激活 MXFP8)
+        "w4a8_mxfp4_mxfp8": mtq.W4A8_MXFP4_MXFP8_CFG,
+        # A5/A6 (950 系列) W4A8 (权重 MXFP4 + 激活 FP8 per-tensor, 上游 preset)
+        "w4a8_mxfp4_fp8": mtq.W4A8_MXFP4_FP8_CFG,
     }
 
     # 按 NPU 卡型号自动选择搜索空间（可通过 mo_search_space 手动覆盖）
@@ -318,9 +345,12 @@ def run_mo_sensitivity_analysis(
         "A3": "int8,int8_per_token,int4_int8_per_token",
         # A5/A6 (950 系列): MXFP 原生支持（只做 MXFP 类型量化）
         # - mxfp4: MXFP4_DEFAULT_CFG → w4a4_mxfp4 (权4act4, 仅 950 系算子支持)
+        # - w4a8_mxfp4_mxfp8: W4A8_MXFP4_MXFP8_CFG → w4a8_mxfp4 (权 MXFP4 + act MXFP8,
+        #   与 w4a4 同为 effective-bits 4.0 的 "同成本、激活精度升级" 中间档)
         # - mxfp8: MXFP8_DEFAULT_CFG → w8a8_mxfp8
-        "A5": "mxfp4,mxfp8",
-        "A6": "mxfp4,mxfp8"
+        # - w4a8_mxfp4_fp8: W4A8_MXFP4_FP8_CFG → w4a8_mxfp4_fp8
+        "A5": "w4a8_mxfp4_mxfp8,w4a8_mxfp4_fp8,mxfp4,mxfp8",
+        "A6": "w4a8_mxfp4_mxfp8,w4a8_mxfp4_fp8,mxfp4,mxfp8"
     }
 
     search_space = mo_config.get("mo_search_space", "")
@@ -374,6 +404,19 @@ def run_mo_sensitivity_analysis(
 
     # 加载模型（即使 reuse 模式也需要加载模型，因为 auto_quantize 需要 model 实例）
     # 多卡时 device_map="auto" 自动分片；单卡时 device_map="npu:N" 精确指定
+    # [NPU 适配] transformers >= 5.26 的 caching_allocator_warmup 在多卡 device_map=auto
+    # 下会把接近整个模型的显存一次性预分配到单卡（实测 106G 模型时报 88G 单卡分配失败，
+    # NPU 91.75G/卡）。warmup 仅是加载提速优化，跳过不影响正确性——此处 monkey-patch
+    # 置空。仅在多卡 auto 分片时触发（单卡路径无此问题，无需 patch）。
+    _skip_warmup = isinstance(device_map, str) and device_map == "auto"
+    if _skip_warmup:
+        try:
+            import transformers.modeling_utils as _mu
+            if hasattr(_mu, "caching_allocator_warmup"):
+                _mu.caching_allocator_warmup = lambda *a, **k: None
+                logger.info("Disabled transformers caching_allocator_warmup (multi-card NPU sharding).")
+        except Exception as _e:
+            logger.warning(f"warmup patch failed (non-fatal): {_e}")
     logger.info(f"Loading model from {model_path} (device_map={device_map})...")
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
@@ -679,6 +722,10 @@ def _extract_mo_results(
             size = size_4bit
         elif equant_format == "w4a4_mxfp4":
             size = size_4bit  # MXFP4 权重同为 4-bit
+        elif equant_format == "w4a8_mxfp4":
+            size = size_4bit  # W4A8 MX: MXFP4 权重同为 4-bit (与 w4a4 同成本)
+        elif equant_format == "w4a8_mxfp4_fp8":
+            size = size_4bit  # W4A8 MXFP4+FP8: 权重同为 MXFP4 4-bit (与 w4a4 同成本)
         elif equant_format == "w8a8_mxfp8":
             size = size_8bit  # MXFP8 同为 8-bit
         else:
@@ -700,6 +747,12 @@ def _extract_mo_results(
         "w8a8_dynamic": {"include": [], "exclude": []},
         "w8a8_mxfp8": {"include": [], "exclude": []},
         "w4a4_mxfp4": {"include": [], "exclude": []},
+        # W4A8 MX 中间档 (权重 MXFP4 + 激活 MXFP8): 落地为 msmodelslim W4A8_MXFP，
+        # 推理路径已于 2026-12-08 实测通过。
+        "w4a8_mxfp4": {"include": [], "exclude": []},
+        # W4A8 MXFP4 + FP8 per-tensor 静态激活: 落地时并入 w4a8_mxfp4
+        # (见 quantizer.py: 两者同为 4-bit 权重 + 8-bit 浮点激活)。
+        "w4a8_mxfp4_fp8": {"include": [], "exclude": []},
     }
 
     for module_name, equant_format in module_format_map.items():
@@ -731,6 +784,12 @@ def _extract_mo_results(
         elif equant_format == "w4a4_mxfp4":
             weight_bits = 4
             act_scope = "mxfp4"
+        elif equant_format == "w4a8_mxfp4":
+            weight_bits = 4
+            act_scope = "mxfp8"
+        elif equant_format == "w4a8_mxfp4_fp8":
+            weight_bits = 4
+            act_scope = "fp8"
         else:  # w8a8_dynamic
             weight_bits = 8
             act_scope = "per_token"

@@ -203,7 +203,16 @@ class AutomaticQuantizationTool:
             # Map current state bits/scope to config names for comparison
             curr_cfg_name = "float"
             if curr["weight_bits"] == 4:
-                curr_cfg_name = "w4a8_dynamic"
+                if curr["act_scope"] == "per_token":
+                    curr_cfg_name = "w4a8_dynamic"
+                elif curr["act_scope"] == "mxfp4":
+                    curr_cfg_name = "w4a4_mxfp4"
+                elif curr["act_scope"] == "mxfp8":
+                    curr_cfg_name = "w4a8_mxfp4"
+                elif curr["act_scope"] == "fp8":
+                    curr_cfg_name = "w4a8_mxfp4_fp8"
+                else:
+                    curr_cfg_name = "w4a8_dynamic"
             elif curr["weight_bits"] == 8:
                 if curr["act_scope"] == "per_token":
                     curr_cfg_name = "w8a8_dynamic"
@@ -254,6 +263,14 @@ class AutomaticQuantizationTool:
             elif target == "w4a4_mxfp4":
                 curr["weight_bits"] = 4
                 curr["act_scope"] = "mxfp4"
+            elif target == "w4a8_mxfp4":
+                # W4A8 MX 中间档: 权重 MXFP4 + 激活 MXFP8
+                curr["weight_bits"] = 4
+                curr["act_scope"] = "mxfp8"
+            elif target == "w4a8_mxfp4_fp8":
+                # W4A8: 权重 MXFP4 + 激活 FP8 per-tensor
+                curr["weight_bits"] = 4
+                curr["act_scope"] = "fp8"
 
             logger.info(f"Applying Upgrade (Phase {active_phase}): {layer} -> {target}")
             upgraded_count += 1
@@ -306,6 +323,41 @@ class AutomaticQuantizationTool:
             self._compute_mo_sensitivity()
         else:
             self._compute_mse_sensitivity()
+
+    def import_mo_layer_configs(self):
+        """将 MO 产物 mo_layer_configs.json 复制到 AQT 的 layer_configs.json。
+
+        根治场景：sensitivity_scores.json 已存在时 engine 会跳过分析（Step 0 的
+        "Sensitivity scores already exist" 分支），从而连带跳过 _run_mo_analysis
+        里的复制步骤。典型触发路径：手动用子进程入口 run_mo_sensitivity 先跑了
+        分析（产物落在 aqt_results/<quant_type>/），随后启动 main.py 时按"跳过
+        分析"衔接——MO 的最优 layer_configs 不会被搬运，首 trial 退化为
+        launch.py 启发式。此方法幂等：MO 产物存在且目标缺失/不一致时搬运。
+        """
+        if not os.path.exists(self.mo_layer_configs_path):
+            logger.warning(
+                f"MO layer_configs not found at {self.mo_layer_configs_path}. "
+                "First trial will use launch.py heuristic."
+            )
+            return False
+        if os.path.exists(self.layer_configs_path):
+            try:
+                with open(self.layer_configs_path, "r") as f:
+                    current = json.load(f)
+                with open(self.mo_layer_configs_path, "r") as f:
+                    mo_cfg = json.load(f)
+                if current == mo_cfg:
+                    return True
+            except Exception:
+                pass  # 读不了就覆盖，下面统一搬运
+        import shutil
+        os.makedirs(os.path.dirname(self.layer_configs_path), exist_ok=True)
+        shutil.copy2(self.mo_layer_configs_path, self.layer_configs_path)
+        logger.info(
+            f"Copied MO layer_configs to {self.layer_configs_path} "
+            "(first trial will use MO optimal config directly)"
+        )
+        return True
 
     def _compute_mse_sensitivity(self):
         """EquiQuant 原生零阶敏感度分析（MSE/Cosine/KL）。"""
@@ -367,6 +419,20 @@ class AutomaticQuantizationTool:
             logger.error("MO 重求解失败。")
             return False
 
+        return True
+
+    def re_solve_with_current_budget(self):
+        """以 config 当前的 effective_bits 复用 checkpoint 重求解 ILP/LP。
+
+        与 resolve_with_higher_budget（方案B，自动 +step）不同：本方法用于
+        冷启动场景——sensitivity_scores/checkpoint 已存在但求解产物被清
+        （例如用户改了 effective_bits 重新开始），按当前 config 的预算
+        直接重解，不自动加步长。
+        """
+        result = self._run_mo_analysis(reuse_damage_model=True)
+        if result is None:
+            logger.error("MO re-solve (current budget) failed.")
+            return False
         return True
 
     def _run_mo_analysis(self, reuse_damage_model: bool):

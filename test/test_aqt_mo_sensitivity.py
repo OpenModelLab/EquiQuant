@@ -37,6 +37,8 @@ class TestFormatMapping:
         ("INT4_INT8_PER_TOKEN_CFG(effective-bits: 4.0)", "w4a8_dynamic"),
         ("MXFP8_DEFAULT_CFG(effective-bits: 8.0)", "w8a8_mxfp8"),
         ("MXFP4_DEFAULT_CFG(effective-bits: 4.0)", "w4a4_mxfp4"),
+        ("W4A8_MXFP4_MXFP8_CFG(effective-bits: 4.0)", "w4a8_mxfp4"),
+        ("W4A8_MXFP4_FP8_CFG(effective-bits: 4.0)", "w4a8_mxfp4_fp8"),
         ("NONE(effective-bits: 16.0)", "float"),
         ("UNKNOWN_CFG(effective-bits: 4.0)", "w8a8_dynamic"),   # 未知格式按 8-bit 动态处理
     ])
@@ -45,7 +47,8 @@ class TestFormatMapping:
 
     def test_every_equant_format_has_exactly_one_mo_format(self):
         assert sorted(MO_FORMAT_TO_EQUANT.values()) == [
-            "float", "w4a4_mxfp4", "w4a8_dynamic", "w8a8_default", "w8a8_dynamic", "w8a8_mxfp8",
+            "float", "w4a4_mxfp4", "w4a8_dynamic", "w4a8_mxfp4", "w4a8_mxfp4_fp8",
+            "w8a8_default", "w8a8_dynamic", "w8a8_mxfp8",
         ]
         assert len(set(MO_FORMAT_TO_EQUANT.values())) == len(MO_FORMAT_TO_EQUANT)
 
@@ -55,6 +58,8 @@ class TestFormatMapping:
         ("w4a8_dynamic", "INT4_INT8_PER_TOKEN_CFG"),
         ("w8a8_mxfp8", "MXFP8_DEFAULT_CFG"),
         ("w4a4_mxfp4", "MXFP4_DEFAULT_CFG"),
+        ("w4a8_mxfp4", "W4A8_MXFP4_MXFP8_CFG"),
+        ("w4a8_mxfp4_fp8", "W4A8_MXFP4_FP8_CFG"),
         ("float", "NONE"),
         ("unknown", "INT8_DEFAULT_CFG"),
     ])
@@ -105,6 +110,8 @@ class TestMockScores:
         ("MXFP8_DEFAULT_CFG(effective-bits: 8.0)", 2.5, 1.0),
         ("INT4_INT8_PER_TOKEN_CFG(effective-bits: 4.0)", 1.0, 1.2),
         ("MXFP4_DEFAULT_CFG(effective-bits: 4.0)", 1.0, 1.5),
+        ("W4A8_MXFP4_MXFP8_CFG(effective-bits: 4.0)", 1.0, 1.2),
+        ("W4A8_MXFP4_FP8_CFG(effective-bits: 4.0)", 1.0, 1.2),
     ])
     def test_scores_relative_to_the_attribution_score(self, label, score4_factor, score8_factor):
         score4, score8 = _compute_mock_score4_score8(label, 0.2)
@@ -187,6 +194,8 @@ class TestExtractMoResults:
         ("INT8_PER_TOKEN_CFG(effective-bits: 8.0)", 8, "per_token", 2.0, "w8a8_dynamic"),
         ("MXFP8_DEFAULT_CFG(effective-bits: 8.0)", 8, "mxfp8", 2.0, "w8a8_mxfp8"),
         ("MXFP4_DEFAULT_CFG(effective-bits: 4.0)", 4, "mxfp4", 1.0, "w4a4_mxfp4"),
+        ("W4A8_MXFP4_MXFP8_CFG(effective-bits: 4.0)", 4, "mxfp8", 1.0, "w4a8_mxfp4"),
+        ("W4A8_MXFP4_FP8_CFG(effective-bits: 4.0)", 4, "fp8", 1.0, "w4a8_mxfp4_fp8"),
         ("NONE(effective-bits: 16.0)", 16, "per_token", 4.0, None),
     ])
     def test_each_format_is_translated(self, tmp_path, recipe, weight_bits, act_scope, size, schema):
@@ -208,6 +217,7 @@ class TestExtractMoResults:
             "sensitivity_scores": {}, "layer_configs": {}, "mo_recipe": {},
             "hybrid_quant_schema": {name: {"include": [], "exclude": []} for name in (
                 "w4a8_dynamic", "w8a8_default", "w8a8_dynamic", "w8a8_mxfp8", "w4a4_mxfp4",
+                "w4a8_mxfp4", "w4a8_mxfp4_fp8",
             )},
         }
 

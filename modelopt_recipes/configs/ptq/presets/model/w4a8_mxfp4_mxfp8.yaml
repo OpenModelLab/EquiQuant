@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# QuantizeConfig preset for W4A8 with MXFP4 block weights and MXFP8 block inputs.
+# A5/A6 (950 系列) 中间档: 权重 MXFP4 (E2M1 + E8M0 scale, 32 块) + 激活 MXFP8
+# (E4M3 + E8M0 scale, 32 块), 与 w4a4_mxfp4 同为 effective-bits 4.0 (权重同为
+# 4-bit, ILP 成本相同), 但激活端为 8-bit 浮点, 是 "同成本、激活精度升级" 档。
+# 两个 quantizer 均走 tensorrt::dynamic_block_quantize_op, 在 NPU 上由
+# mx_quant_npu.register_npu_mx_dynamic_block_quantize 注册的纯 PyTorch kernel
+# 覆盖 (E2M1+E8M0 / E4M3+E8M0 均在 strict 自检清单内), 无需新增 NPU 适配。
+
+
+# modelopt-schema: modelopt.torch.quantization.config.QuantizeConfig
+imports:
+  base_disable_all: configs/ptq/units/base_disable_all
+  default_disabled_quantizers: configs/ptq/units/default_disabled_quantizers
+  mxfp4: configs/numerics/mxfp4
+  mxfp8: configs/numerics/mxfp8
+
+algorithm: max
+quant_cfg:
+  - $import: base_disable_all
+  - quantizer_name: '*weight_quantizer'
+    cfg:
+      $import: mxfp4
+  - quantizer_name: '*input_quantizer'
+    cfg:
+      $import: mxfp8
+  - $import: default_disabled_quantizers
