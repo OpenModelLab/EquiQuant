@@ -47,7 +47,8 @@ SUPPORTED_QUANTIZATION_TOOLS = {"llmcompressor", "msmodelslim", "modeloptimizer"
 
 class GlobalConfig:
     def __init__(self):
-        with open("config/config.yaml", "r", encoding="utf-8") as f:
+        yaml_file_path = os.getenv("YAML_PATH", "config/config.yaml")
+        with open(yaml_file_path, "r", encoding="utf-8") as f:
             self.user_config = yaml.safe_load(f) or {}
         self.raw_config = self._normalize_config(self.user_config)
 
